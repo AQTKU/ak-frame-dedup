@@ -812,7 +812,10 @@ impl<'a, const DEC: bool> SliceCodec<'a, DEC> {
                 let (gx, gy) = (x0 + bx, y0 + by);
                 let ma = if gx > 0 { self.imode[gy * self.w4 + gx - 1] } else { -1 };
                 let mb_ = if gy > 0 { self.imode[(gy - 1) * self.w4 + gx] } else { -1 };
-                let pred = (if ma < 0 { 2 } else { ma }).min(if mb_ < 0 { 2 } else { mb_ });
+                // 8.3.1.1: a neighbour outside the picture makes the predicted
+                // mode DC outright (dcPredModePredictedFlag); an available
+                // neighbour that is not I4/I8 counts as DC in the minimum.
+                let pred = if gx == 0 || gy == 0 { 2 } else { (if ma < 0 { 2 } else { ma }).min(if mb_ < 0 { 2 } else { mb_ }) };
                 let mode: i8;
                 if DEC {
                     let c = &mut self.c;
