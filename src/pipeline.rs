@@ -19,7 +19,7 @@ use serde::ser::{Serialize, SerializeMap, Serializer};
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::cadence::{self, CadenceReport, DetectionReport, FAIL_SCORE, MIN_EVIDENCE_DUPS, Ratio};
+use crate::cadence::{self, CadenceReport, DetectionReport, FAIL_SCORE, MIN_EVIDENCE_DUPS, MIN_REPEAT_SHARE, Ratio};
 use crate::evidence::{self, Features};
 use crate::explicit::{self, Sigma};
 use crate::h264hdr::{Picture, Ppss, Spss};
@@ -79,6 +79,10 @@ pub struct Args {
     /// low-motion non-reference frame
     #[arg(long)]
     pub keep_idr_pairs: bool,
+    /// process the file even when detection would skip it (no clear pattern,
+    /// or too many of the frames to drop are not repeats): real frames are lost
+    #[arg(long)]
+    pub force: bool,
     /// detect and plan only; write no video
     #[arg(long)]
     pub dry_run: bool,
@@ -474,6 +478,11 @@ impl Run {
             );
         }
         let Some(in_name) = in_name else {
+            if let Some(src) = cadence::rate_name(fps_in, &cadence::source_rates()) {
+                return Err(anyhow::Error::new(NoCadence(format!(
+                    "input rate {src} fps is already a target rate; nothing to do"
+                ))));
+            }
             return Err(stream::unsupported(format!(
                 "input rate {} fps is not 29.97 or 30; nothing to do",
                 fps_str(fps_in)
@@ -519,19 +528,40 @@ impl Run {
         self.rep.detection = Some(an.detection.clone());
         self.stage("detect", t);
         let best = an.best();
-        if an.score < FAIL_SCORE || an.n_evidence < MIN_EVIDENCE_DUPS || best.total <= 0.0 {
-            return Err(anyhow::Error::new(NoCadence(format!(
+        let skip = if an.score < FAIL_SCORE || an.n_evidence < MIN_EVIDENCE_DUPS || best.total <= 0.0 {
+            Some(format!(
                 "no duplicate-frame cadence found: the best model ({} fps in {in_name} fps) scores {:.2} (mean evidence of \
                  its predicted duplicates above a random phase; needs >= {}, real cadences score about 10). This looks like \
-                 native {in_name} fps content; no output written.",
+                 native {in_name} fps content",
                 best.source,
                 an.score,
                 pyf(FAIL_SCORE)
-            ))));
+            ))
+        } else if an.repeat_share < MIN_REPEAT_SHARE {
+            Some(format!(
+                "not enough repeated frames: only {:.1}% of the frames to drop ({} fps in {in_name} fps) are repeats \
+                 (needs >= {:.0}%), the rest are real frames. This looks like mixed or {in_name} fps edited content",
+                an.repeat_share * 100.0,
+                best.source,
+                MIN_REPEAT_SHARE * 100.0
+            ))
+        } else {
+            None
+        };
+        if let Some(why) = skip {
+            if !self.a.force {
+                return Err(anyhow::Error::new(NoCadence(format!("{why}; no output written (--force processes it anyway)"))));
+            }
+            self.log(&format!("WARNING: {why}; continuing because of --force"));
         }
         let fps_out = best.rate;
         let r = best.r;
-        self.log(&format!("detected source rate {} fps (r = {r}), cadence score {:.2}", best.source, an.score));
+        self.log(&format!(
+            "detected source rate {} fps (r = {r}), cadence score {:.2}, {:.1}% of the drops are repeats",
+            best.source,
+            an.score,
+            an.repeat_share * 100.0
+        ));
 
         let cad = cadence::cadence_report(&an, fps_in);
         for c in &cad.phase_changes {

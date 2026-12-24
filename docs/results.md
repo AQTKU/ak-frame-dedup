@@ -11,6 +11,7 @@ E here:
 | sample D | 22 minutes of native 29.97 content with no duplicates: the tool must refuse it. |
 | sample E | 84 minutes, an x264 encode with B-pyramid, MMCO, reference list modification and weighted prediction (explicit mode). The *sample E clip* is a 5-minute excerpt of it. |
 | sample F | 45 minutes, mixed content: shots at native 29.97 between 23.976 ones (detected as 24 fps, 153 phase changes). The encoder starts every shot with an I picture and uses two forward references. |
+| sample G | 21 minutes, mostly telecined 23.976 content edited on a 29.97 timeline: the duplicate phase restarts at most cuts (median shot 41 frames). Needs explicit mode. |
 
 Samples A-C are plain (exact mode) encodes; sample E needs explicit mode.
 
@@ -25,6 +26,27 @@ faster; 2.2.1 uses the mimalloc allocator (same output, the full sample E
 file in 41 minutes instead of 52). 2.2.2 never predicts a duplicate on the
 first frame after a cut and refuses hard drops that would leave a reference
 list short (output identical on samples A-C and E).
+
+## Version 2.3.0: phase changes at cuts, skipping mixed content
+
+Up to 2.2.2 a phase change at a hard cut cost 150 nats, more than a short
+shot can gather. In sample G many telecined shots kept the previous shot's
+phase, so the tool dropped a real frame and kept the repeat. 2.3.0 lowers the
+cost to 25 and skips files where fewer than 90% of the predicted duplicates
+(over non-static frames) look like repeats; `--force` overrides.
+
+| | repeats, 2.2.2 | repeats, 2.3.0 | 2.3.0 result |
+|---|---|---|---|
+| sample A | 98.6% | 98.6% | processed, same duplicates |
+| sample B | 99.2% | 99.2% | processed, same duplicates |
+| sample C | 99.2% | 99.2% | processed, same duplicates |
+| sample D | 3.6% | 4.7% | skipped (cadence score, as before) |
+| sample E | | 98.6% | processed; one phase change moves from the start to the end of a black run |
+| sample F | 48.9% | 54.5% | skipped |
+| sample G | 65.2% | 87.7% | skipped |
+
+On a 3-minute clip of sample G the output was 13.7% larger than the input
+with a cost of 150 and 2.8% larger with 25 (112,048 and 49,148 PCM MBs).
 
 ## Version 2.2.2: mixed-rate content
 

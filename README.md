@@ -67,13 +67,15 @@ every frame, then reports how many are identical.
 Intermediate files go to `work/<input name>` in the current folder and are
 removed afterwards.
 
-If the file has no repeated frames, the tool says so and writes nothing.
+If the file has no repeated frames, or too much of it is real 29.97 footage, the
+tool says so and writes nothing. `--force` processes it anyway.
 
 ### Options
 
 | Option | Meaning |
 |---|---|
 | `-o out.mkv` | Output file (required unless `--dry-run`) |
+| `--force` | Process a file the tool would skip (exit code 2) for having no clear pattern or too few real repeats. Expect lost real frames and possibly a larger file |
 | `--dry-run` | Detect and plan only: shows the rates and drops, writes no video |
 | `--verify` | Decode the output and the input and compare every kept frame |
 | `--report r.json` | Write a detailed JSON report: rates, drops, repairs, A/V sync, verify results, runtime, memory |
@@ -100,7 +102,7 @@ Advanced options, for tuning the repair and debugging:
 |---|---|
 | 0 | Success |
 | 1 | Any other error (the report is still written) |
-| 2 | No repeated-frame pattern found; no output written |
+| 2 | No repeated-frame pattern found, or fewer than 90% of the frames to drop are real repeats; no output written (`--force` overrides) |
 | 3 | The input uses H.264 features the tool does not support |
 | 4 | `--verify` found differences where there should be none |
 
@@ -117,7 +119,8 @@ Advanced options, for tuning the repair and debugging:
 It assumes the whole video has one source rate. A short intro made natively at
 29.97 (like a studio logo), or shots filmed at 29.97 in otherwise 23.976
 content, are pushed through the same pattern and lose one real frame in five
-there. The output is constant frame rate video.
+there. If fewer than 90% of the frames to drop are real repeats, the file is
+skipped. The output is constant frame rate video.
 
 ## Building
 

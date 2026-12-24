@@ -38,7 +38,9 @@ named here are under `src/`.
      histogram, in O(L + q). There is no grid search.
    - For each candidate ratio, dynamic programming chooses the segment
      phases. Continuing the phase is free; changing it costs 25 nats at a
-     black run and 150 nats at a hard cut.
+     black run or at a hard cut. (It was 150 at a hard cut up to 2.2.2, more
+     than a short shot can gather, so in content edited on a 29.97 timeline
+     many shots kept the previous phase and lost real frames.)
    - The first frame after a hard cut is never a duplicate, whatever the
      phase says: it cannot repeat the previous shot. In shots made natively
      at 29.97 the phase is arbitrary and would often land there, and an
@@ -62,6 +64,11 @@ named here are under `src/`.
    - The tool fails out if the score is below 2.0, if fewer than 200
      predicted duplicates carry evidence, or if the best total is not
      positive.
+   - It also fails out if fewer than 90% of the predicted duplicates (over
+     non-static frames) have positive evidence of being a repeat: the video
+     then has too much native-rate footage, real frames would be lost, and
+     the repairs can make the output larger than the input.
+   - `--force` turns both into a warning.
    - Observed scores:
 
      | file | score |
@@ -510,7 +517,7 @@ ffmpeg decoders once crashed a machine with marginal RAM.
   are forced through the content cadence, one frame in five at a fixed
   phase per segment, which drops real frames there. This is by design: the
   output is always CFR, and a regular pattern judders less than picking
-  frames freely.
+  frames freely. Files with too much of it are skipped (step 5).
 - The likelihood tables were trained on one file from this encoder. Other
   encoders may need retraining with `frame-dedup dev train-model` on a labelled
   file.

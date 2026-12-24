@@ -106,12 +106,18 @@ pub fn input_rates() -> [(&'static str, Ratio); 2] {
 
 /// Nats to change phase at a black run of >= 0.5 s.
 pub const PEN_BLACK: f64 = 25.0;
-/// Nats to change phase at a hard cut inside a chunk.
-pub const PEN_CUT: f64 = 150.0;
+/// Nats to change phase at a hard cut inside a chunk. A repeat carries about 8
+/// nats, so this has to stay below what a short shot can gather: content
+/// edited on a 29.97 timeline changes phase at most cuts, and a shot left on
+/// the wrong phase loses real frames and keeps its repeats.
+pub const PEN_CUT: f64 = 25.0;
 /// Minimum (mean evidence of predicted dups) - (mean evidence).
 pub const FAIL_SCORE: f64 = 2.0;
 /// Predicted duplicates with usable (non-static) evidence.
 pub const MIN_EVIDENCE_DUPS: usize = 200;
+/// Minimum share of the predicted duplicates (non-static) that look like
+/// repeats. Below it too much of the video is native-rate footage.
+pub const MIN_REPEAT_SHARE: f64 = 0.90;
 
 pub fn rate_name(fr: Ratio, names: &[(&'static str, Ratio)]) -> Option<&'static str> {
     names.iter().find(|(_, v)| *v == fr).map(|(k, _)| *k)
@@ -336,6 +342,17 @@ pub fn cadence_score(e: &[f64], static_: &[bool], dup: &[bool]) -> (f64, usize) 
     (np::mean_f64(&sel_d) - np::mean_f64(&sel_u), nd)
 }
 
+/// Share of the predicted duplicates, over non-static frames, whose evidence
+/// says they repeat the previous frame. 0 if there are none.
+pub fn repeat_share(e: &[f64], static_: &[bool], dup: &[bool]) -> f64 {
+    let (mut n, mut repeats) = (0usize, 0usize);
+    for i in (1..e.len()).filter(|&i| dup[i] && !static_[i]) {
+        n += 1;
+        repeats += (e[i] > 0.0) as usize;
+    }
+    if n == 0 { 0.0 } else { repeats as f64 / n as f64 }
+}
+
 // --------------------------------------------------------------------------
 // Run.analyse, numerical part
 
@@ -368,6 +385,8 @@ pub struct DetectionReport {
     pub cadence_score: f64,
     pub fail_threshold: f64,
     pub duplicates_with_evidence: usize,
+    pub repeat_share: f64,
+    pub min_repeat_share: f64,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -417,6 +436,8 @@ pub struct Analysis {
     pub cut_repeats: Vec<usize>,
     pub score: f64,
     pub n_evidence: usize,
+    /// The best candidate's [`repeat_share`].
+    pub repeat_share: f64,
     pub detection: DetectionReport,
 }
 
@@ -443,6 +464,7 @@ pub fn analyse(feat: &Features, fps_in: Ratio, model: &Model, trained_on: Option
     let dup = predicted_dups(n, &segs, &cands[0]);
     let cut_repeats = cut_repeats(&segs, &cands[0]);
     let (score, n_ev) = cadence_score(&e, &static_, &dup);
+    let share = repeat_share(&e, &static_, &dup);
     let mut det = DetectionReport {
         model: trained_on.map(str::to_string),
         black_runs: black
@@ -456,6 +478,8 @@ pub fn analyse(feat: &Features, fps_in: Ratio, model: &Model, trained_on: Option
         cadence_score: np::round(score, 3),
         fail_threshold: FAIL_SCORE,
         duplicates_with_evidence: n_ev,
+        repeat_share: np::round(share, 4),
+        min_repeat_share: MIN_REPEAT_SHARE,
     };
     for c in &cands {
         let cd = predicted_dups(n, &segs, c);
@@ -478,6 +502,7 @@ pub fn analyse(feat: &Features, fps_in: Ratio, model: &Model, trained_on: Option
         cut_repeats,
         score,
         n_evidence: n_ev,
+        repeat_share: share,
         detection: det,
     })
 }
@@ -608,6 +633,33 @@ mod tests {
         let at: Vec<usize> = (0..20).filter(|&i| dup[i]).collect();
         assert_eq!(at, vec![5, 15]);
         assert_eq!(cut_repeats(&segs, &cand), vec![10]);
+    }
+
+    /// Only non-static predicted duplicates count, and only positive evidence
+    /// is a repeat.
+    #[test]
+    fn repeat_share_of_predicted_duplicates() {
+        let e = [0.0, 8.0, -3.0, 8.0, 0.0, 8.0];
+        let static_ = [false, false, false, false, true, false];
+        let dup = [false, true, true, true, true, false];
+        assert_eq!(repeat_share(&e, &static_, &dup), 2.0 / 3.0);
+        assert_eq!(repeat_share(&e, &static_, &[false; 6]), 0.0);
+    }
+
+    /// Short telecined shots whose phase restarts at a cut: the shot takes its
+    /// own phase instead of keeping the previous one.
+    #[test]
+    fn short_shot_changes_phase_at_a_cut() {
+        let segs = [
+            Segment { start: 0, end: 200, kind: SegKind::Start },
+            Segment { start: 200, end: 240, kind: SegKind::Cut },
+            Segment { start: 240, end: 440, kind: SegKind::Cut },
+        ];
+        let real: Vec<bool> = (0..440).map(|n| n % 5 == if (200..240).contains(&n) { 3 } else { 1 }).collect();
+        let e: Vec<f64> = real.iter().map(|&d| if d { 8.0 } else { -2.0 }).collect();
+        let cands = detect(&e, &segs, Ratio::new(30000, 1001));
+        assert_eq!(cands[0].source, "23.976");
+        assert_eq!(predicted_dups(440, &segs, &cands[0]), real);
     }
 
     #[test]
